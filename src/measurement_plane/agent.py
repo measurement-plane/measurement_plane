@@ -1,6 +1,7 @@
 import logging
 import json
 import asyncio
+import inspect
 from datetime import datetime
 from measurement_plane.utils.decorators import registered_capabilities
 from measurement_plane.base_capability import BaseCapability
@@ -248,9 +249,20 @@ class Agent:
                 return
 
             while True:
-                results = await capability.async_task(parameters)
-                if results:
-                    await self.send_result_async(specification_msg, results)
+                operation = capability.async_task(parameters)
+                if inspect.isasyncgen(operation):
+                    # A one-shot measurement can publish progress results while
+                    # remaining active until all repetitions have completed.
+                    try:
+                        async for results in operation:
+                            if results:
+                                await self.send_result_async(specification_msg, results)
+                    finally:
+                        await operation.aclose()
+                else:
+                    results = await operation
+                    if results:
+                        await self.send_result_async(specification_msg, results)
 
                 if not task_schedule.periodicity:
                     break
