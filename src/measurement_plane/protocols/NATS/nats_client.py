@@ -87,14 +87,19 @@ class NATSClient:
 
         async def handler(subject, reply, data):
             if not future.done():
-                future.set_result((subject, data))
-                await receipt_receiver_on_message_callback(subject, reply, data)
+                try:
+                    await receipt_receiver_on_message_callback(subject, reply, data)
+                except Exception as exc:
+                    if not future.done():
+                        future.set_exception(exc)
+                else:
+                    if not future.done():
+                        future.set_result((subject, data))
 
         sid = await self.subscribe(reply_subject, handler)
 
-        await self.nc.publish(subject, message.encode(), reply=reply_subject)
-
         try:
+            await self.nc.publish(subject, message.encode(), reply=reply_subject)
             await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning(f"No reply received after {timeout}s.")

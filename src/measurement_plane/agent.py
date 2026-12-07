@@ -76,7 +76,7 @@ class Agent:
         
     async def handle_messages(self, subject, reply, data):
         specification_msg = json.loads(data)
-        logging.info("Received specification message", specification_msg)
+        logging.info("Received specification message: %s", specification_msg)
         
         capability = None
         for cap in self.capabilities:
@@ -129,6 +129,14 @@ class Agent:
                             await task
                         except asyncio.CancelledError:
                             pass
+                        except Exception as exc:
+                            logging.exception("Measurement cleanup failed; stop is not confirmed")
+                            await self.send_receipt(reply, specification_msg, extra_fields={
+                                MessageFields.INTERRUPT_CONFIRMED: False,
+                                MessageFields.STATUS: "stop_failed",
+                                MessageFields.ERROR: str(exc),
+                            })
+                            return
                         logging.info(f"Interrupt confirmed for measurement {measurement_id}")
                         await self.send_receipt(
                             reply,
