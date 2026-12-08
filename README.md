@@ -257,6 +257,23 @@ python your_script.py
 ```
 This configuration setup allows you to adapt the agent for various deployment environments and requirements.
 
+## Confirmed and retryable stops
+
+An interrupt is acknowledged only after the stream producer and result publisher
+have stopped. Large NATS publishes preserve task cancellation even if the
+underlying buffer-flush code consumes `CancelledError`. Cleanup may still publish
+the final EOF and lifecycle status after the original cancellation is handled.
+
+If a capability owns downstream measurements, it can attach an idempotent async
+`retry_cleanup` callable to its producer task (or the task executing a one-shot
+measurement). The callable must raise until downstream cleanup is confirmed.
+After a failed stop the agent retains that callable; the next interrupt retries
+cleanup without restarting acquisition or re-awaiting the failed task. A failed
+attempt returns `interruptConfirmed=false`, `status=stop_failed`; a successful
+retry returns `interrupted`, and further interrupts return `already_stopped`.
+`Measurement.interrupt(timeout_s=30)` bounds receipt waiting. A wrapper that waits
+for this coroutine from another thread should allow slightly more than 30 s.
+
 ## Project Structure
 
 The project is organized as follows:
@@ -274,3 +291,7 @@ measurement_plane/
 ├── README.md                      # Project documentation (this file)
 └── examples/                      # Example scripts demonstrating usage of capabilities and agent setup
 ```
+
+Release 0.2.2 includes the explicit coincidence timing/width names and retryable
+stop cleanup. The NATS publish cancellation boundary works on Python 3.8+; it
+does not rely on Python 3.11-only task cancellation counters.

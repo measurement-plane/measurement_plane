@@ -2,6 +2,20 @@
 
 import math
 
+DEFAULT_PEAK_TRACKING_HISTORY_S = 300.0
+MIN_PEAK_TRACKING_HISTORY_COUNT = 3
+FWHM_PER_SIGMA = 2 * math.sqrt(2 * math.log(2))
+DEFAULT_SIGMA_GUESS_NS = 1 / FWHM_PER_SIGMA
+
+
+def default_peak_tracking_history_count(integration_time_s):
+    """Five acquired minutes of positions, with at least three valid fits."""
+    duration = _finite_number(integration_time_s, "integration_time_s")
+    if duration <= 0:
+        raise ValueError("integration_time_s must be positive")
+    return max(MIN_PEAK_TRACKING_HISTORY_COUNT,
+               math.ceil(DEFAULT_PEAK_TRACKING_HISTORY_S / duration))
+
 
 def _finite_number(value, name):
     try:
@@ -11,6 +25,19 @@ def _finite_number(value, name):
     if isinstance(value, bool) or not math.isfinite(number):
         raise ValueError(f"{name} must be a finite number")
     return number
+
+
+def _normalize_aliases(result, canonical, aliases, default):
+    values = []
+    if canonical in result:
+        values.append((canonical, _finite_number(result[canonical], canonical)))
+    for name, scale in aliases:
+        if name in result:
+            values.append((name, _finite_number(result.pop(name), name) * scale))
+    if values and any(not math.isclose(value, values[0][1], rel_tol=1e-12, abs_tol=1e-12)
+                      for _, value in values[1:]):
+        raise ValueError(f"Conflicting {canonical} and legacy values")
+    result[canonical] = values[0][1] if values else default
 
 
 def normalize_coincidence_timing(parameters, *, integration_time_s=1.0, repetitions=1):
@@ -40,11 +67,12 @@ def normalize_coincidence_timing(parameters, *, integration_time_s=1.0, repetiti
                 raise ValueError("repetitions must be a positive integer")
             value = int(value)
         result[canonical] = value
-    history = result.get("peak_tracking_history_count")
-    history = _finite_number(300 if history is None else history, "peak_tracking_history_count")
-    if history < 1 or history != int(history):
-        raise ValueError("peak_tracking_history_count must be a positive integer")
-    result["peak_tracking_history_count"] = int(history)
+    # Older saved requests remain readable, but following is automatic now.
+    result.pop("peak_tracking_history_count", None)
+    _normalize_aliases(result, "initial_delay_ps", (("peak0_ps", 1), ("initial_peak0_ps", 1), ("peak0", 1)), 0.)
+    _normalize_aliases(result, "sigma_guess_ns", (("p0_sigma_ns", 1), ("expected_peak_fwhm_ns", 1/FWHM_PER_SIGMA)), DEFAULT_SIGMA_GUESS_NS)
+    if result["sigma_guess_ns"] <= 0:
+        raise ValueError("sigma_guess_ns must be positive")
     return result
 
 
@@ -57,10 +85,10 @@ def coincidence_measurement_timeout_s(parameters, margin_s=90):
 def coincidence_timing_properties(*, integration_time_s=1, repetitions=1):
     """JSON-schema fields used by analyzers that delegate to coincidences."""
     return {
+        "sigma_guess_ns": {"type": "number", "exclusiveMinimum": 0, "default": DEFAULT_SIGMA_GUESS_NS,
+                        "description": "Initial Gaussian standard deviation in ns, passed in scipy.optimize.curve_fit's p0; 0.42466 ns corresponds to 1 ns FWHM. This is not curve_fit's sigma argument for count uncertainties."},
         "integration_time_s": {"type": "number", "exclusiveMinimum": 0, "default": integration_time_s,
                                "description": "Consecutive acquired duration of each histogram, in seconds; e.g. 0.5, 5, or 900"},
         "repetitions": {"type": "integer", "minimum": 1, "default": repetitions,
                         "description": "Complete integrations per result; report their mean and sample standard deviation"},
-        "peak_tracking_history_count": {"type": "integer", "minimum": 1, "default": 300,
-                                        "description": "Number of valid absolute fitted peak positions averaged for tracking; 1 follows immediately, larger histories follow more slowly"},
     }

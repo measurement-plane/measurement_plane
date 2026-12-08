@@ -13,6 +13,7 @@ class NATSClient:
         self.nc = NATS()
         self.js = None  # JetStream context
         self.subscriptions = {}
+        self._pending_publications = set()
 
     async def connect(self):
         if not self.nc.is_connected:
@@ -34,7 +35,23 @@ class NATSClient:
     async def publish(self, subject: str, message: str):
         if not self.nc.is_connected:
             raise RuntimeError("NATS is not connected. Call connect() first.")
-        await self.nc.publish(subject, message.encode())
+        # Keep the cancellation boundary outside nats-py: its buffer-flush path
+        # can consume CancelledError. Shielding works on Python 3.8+ and still
+        # allows a finally block to publish EOF after catching cancellation.
+        publication = asyncio.create_task(self.nc.publish(subject, message.encode()))
+        self._pending_publications.add(publication)
+        publication.add_done_callback(self._publication_finished)
+        try:
+            await asyncio.shield(publication)
+        except asyncio.CancelledError:
+            publication.cancel()
+            raise
+
+    def _publication_finished(self, publication):
+        self._pending_publications.discard(publication)
+        if not publication.cancelled():
+            # Retrieve failures even if the caller was cancelled meanwhile.
+            publication.exception()
 
     async def subscribe(self, subject: str, callback):
         if not self.nc.is_connected:

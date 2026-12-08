@@ -206,7 +206,7 @@ class Measurement:
                 logging.error(f"Error in completion callback: {e}", exc_info=True)
 
             
-    async def interrupt(self):
+    async def interrupt(self, timeout_s=30):
         try:
             self.stop_confirmed = False
             self.last_interrupt_status = None
@@ -226,7 +226,7 @@ class Measurement:
                 subject=specification_subject,
                 message=json.dumps(interrupt_msg),
                 receipt_receiver_on_message_callback=self.interrupt_receipt_callback,
-                timeout=10
+                timeout=timeout_s
             )
             if self.stop_confirmed:
                 await self.stop()

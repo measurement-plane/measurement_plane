@@ -73,9 +73,10 @@ class BaseCapability:
     async def async_stream(self, parameters, result_queue):
         """
         Override for streaming measurements
-        Must be an async generator:
-            async for result in self.async_stream(parameters):
-                ...
+        Return the producer asyncio.Task. If downstream cleanup can fail, attach
+        an idempotent async callable as task.retry_cleanup. The agent retains it
+        after a failed stop and invokes it on a subsequent interrupt, without
+        restarting acquisition. It must raise until cleanup is confirmed.
         """
         raise NotImplementedError("async_stream() must be implemented by subclass")
 

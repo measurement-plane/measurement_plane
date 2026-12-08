@@ -34,22 +34,25 @@ class RecordingBroker:
 
 class StatusAndScheduleTests(unittest.TestCase):
     def test_stream_execution_mode_does_not_corrupt_schedule(self):
-        capability = {
-            MessageFields.CAPABILITY: "measure-count-rate",
-            MessageFields.ENDPOINT: "/timetagger/alice",
-            MessageFields.CAPABILITY_NAME: "count_rate_measurement",
-            MessageFields.PARAMETERS_SCHEMA: {"type": "object"},
-            MessageFields.METADATA: {},
-        }
-        measurement = Measurement(capability, DummyClient())
+        async def scenario():
+            capability = {
+                MessageFields.CAPABILITY: "measure-count-rate",
+                MessageFields.ENDPOINT: "/timetagger/alice",
+                MessageFields.CAPABILITY_NAME: "count_rate_measurement",
+                MessageFields.PARAMETERS_SCHEMA: {"type": "object"},
+                MessageFields.METADATA: {},
+            }
+            measurement = Measurement(capability, DummyClient())
 
-        measurement.configure("now", {}, lambda _: None, stream_results=True)
+            measurement.configure("now", {}, lambda _: None, stream_results=True)
 
-        self.assertEqual(measurement.specification_message[MessageFields.SCHEDULE], "now")
-        self.assertEqual(
-            measurement.specification_message[MessageFields.EXECUTION_MODE],
-            ExecutionModes.INFINITE_STREAM,
-        )
+            self.assertEqual(measurement.specification_message[MessageFields.SCHEDULE], "now")
+            self.assertEqual(
+                measurement.specification_message[MessageFields.EXECUTION_MODE],
+                ExecutionModes.INFINITE_STREAM,
+            )
+
+        asyncio.run(scenario())
 
     def test_legacy_and_canonical_stream_schedules_are_parsed(self):
         self.assertEqual(TaskSchedule("now| stream").stream, "active")

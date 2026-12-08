@@ -117,61 +117,83 @@ class Agent:
             elif MessageFields.INTERRUPT in specification_msg:
                 measurement_id = Ids.calculate_measurement_id(specification_msg)
                 operation_id = Ids.calculate_operation_id(specification_msg)
-                if measurement_id in self.running_measurements:
-                    if operation_id in self.running_measurements[measurement_id]['operation_ids']:
-                        self.running_measurements[measurement_id]['operation_ids'].remove(operation_id)
-                    else:
-                        logging.warning(f"Specification not found.")
-                    if len(self.running_measurements[measurement_id]['operation_ids']) == 0:
-                        task = self.running_measurements[measurement_id]['task']
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                        except Exception as exc:
-                            logging.exception("Measurement cleanup failed; stop is not confirmed")
-                            await self.send_receipt(reply, specification_msg, extra_fields={
-                                MessageFields.INTERRUPT_CONFIRMED: False,
-                                MessageFields.STATUS: "stop_failed",
-                                MessageFields.ERROR: str(exc),
-                            })
-                            return
-                        logging.info(f"Interrupt confirmed for measurement {measurement_id}")
-                        await self.send_receipt(
-                            reply,
-                            specification_msg,
-                            extra_fields={
-                                MessageFields.INTERRUPT_CONFIRMED: True,
-                                MessageFields.STATUS: "interrupted",
-                            },
-                        )
-                    else:
-                        await self.send_receipt(
-                            reply,
-                            specification_msg,
-                            extra_fields={
-                                MessageFields.INTERRUPT_CONFIRMED: False,
-                                MessageFields.STATUS: "measurement_still_running",
-                            },
-                        )
-                        
-                else:
-                    logging.warning(f"Specification not found.")
-                    await self.send_receipt(
-                        reply,
-                        specification_msg,
-                        extra_fields={
-                            MessageFields.INTERRUPT_CONFIRMED: True,
-                            MessageFields.STATUS: "already_stopped",
-                        },
-                    )
-                
+                await self._interrupt_measurement(measurement_id, operation_id, specification_msg, reply)
+
             else:
                 logging.warning("Unknown message type.")
         else:
             logging.info("received unknown capability")
         
+
+    async def _interrupt_measurement(self, measurement_id, operation_id, specification_msg, reply):
+        entry = self.running_measurements.get(measurement_id)
+        if entry is None:
+            await self.send_receipt(reply, specification_msg, extra_fields={
+                MessageFields.INTERRUPT_CONFIRMED: True,
+                MessageFields.STATUS: "already_stopped",
+            })
+            return
+        operations = entry['operation_ids']
+        if operation_id in operations:
+            operations.remove(operation_id)
+        elif not entry.get('stop_requested'):
+            logging.warning("Specification not found for measurement %s", measurement_id)
+        if operations:
+            await self.send_receipt(reply, specification_msg, extra_fields={
+                MessageFields.INTERRUPT_CONFIRMED: False,
+                MessageFields.STATUS: "measurement_still_running",
+            })
+            return
+
+        entry['stop_requested'] = True
+        task = entry['task']
+        stream_task = entry.get('stream_task')
+        try:
+            if task.done() and not task.cancelled() and task.exception() is not None:
+                cleanup = (getattr(stream_task, 'retry_cleanup', None)
+                           or getattr(task, 'retry_cleanup', None))
+                if cleanup is None:
+                    # Re-raising is honest, but a capability that owns downstream
+                    # resources should provide retry_cleanup to make this recoverable.
+                    task.result()
+                await cleanup()
+                original = dict(specification_msg)
+                original[MessageFields.SPECIFICATION] = original.pop(MessageFields.INTERRUPT)
+                await self._finish_interrupted(original, measurement_id)
+            else:
+                # Stop the producer as well as the publisher. A library that
+                # consumes the publisher's cancellation must not leave acquisition
+                # running or keep this specification subscription blocked forever.
+                if stream_task and not stream_task.done():
+                    stream_task.cancel()
+                if not task.done():
+                    task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                self._clear_measurement(measurement_id)
+        except Exception as exc:
+            logging.exception("Measurement cleanup failed; stop is not confirmed")
+            await self.send_receipt(reply, specification_msg, extra_fields={
+                MessageFields.INTERRUPT_CONFIRMED: False,
+                MessageFields.STATUS: "stop_failed",
+                MessageFields.ERROR: str(exc),
+            })
+            return
+        logging.info("Interrupt confirmed for measurement %s", measurement_id)
+        await self.send_receipt(reply, specification_msg, extra_fields={
+            MessageFields.INTERRUPT_CONFIRMED: True,
+            MessageFields.STATUS: "interrupted",
+        })
+
+    async def _finish_interrupted(self, specification_msg, measurement_id):
+        await self.send_result_async(specification_msg, MessageFields.EOF_RESULTS)
+        await self.send_lifecycle_event(
+            specification_msg, measurement_id, event_name="measurement_interrupted",
+            state=LifecycleStates.INTERRUPTED, payload={MessageFields.STATUS: "interrupted"},
+        )
+        self._clear_measurement(measurement_id)
 
     async def send_receipt(self, reply, receipt_msg, extra_fields=None):
         receipt_copy = receipt_msg.copy()
@@ -293,25 +315,21 @@ class Agent:
             if (measurement_id in self.running_measurements and 
                 'stream_task' in self.running_measurements[measurement_id]):
                 stream_task = self.running_measurements[measurement_id]['stream_task']
-                if stream_task and not stream_task.done():
-                    logging.info(f"Cancelling stream task for measurement {measurement_id}")
-                    stream_task.cancel()
+                if stream_task:
+                    if not stream_task.done():
+                        logging.info(f"Cancelling stream task for measurement {measurement_id}")
+                        stream_task.cancel()
                     try:
                         await stream_task
                     except asyncio.CancelledError:
                         logging.info(f"Stream task cancelled for measurement {measurement_id}")
-            
-            await self.send_result_async(specification_msg, MessageFields.EOF_RESULTS)
-            await self.send_lifecycle_event(
-                specification_msg,
-                measurement_id,
-                event_name="measurement_interrupted",
-                state=LifecycleStates.INTERRUPTED,
-                payload={MessageFields.STATUS: "interrupted"},
-            )
-            self._clear_measurement(measurement_id)
+
+            await self._finish_interrupted(specification_msg, measurement_id)
             return
         except Exception as e:
+            if self.running_measurements.get(measurement_id, {}).get('stop_requested'):
+                # Keep the original cleanup callback for a later Stop retry.
+                raise
             logging.error(f"Measurement task failed for {measurement_id}: {e}", exc_info=True)
             await self.send_lifecycle_event(
                 specification_msg,
