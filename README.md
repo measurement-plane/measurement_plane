@@ -295,3 +295,27 @@ measurement_plane/
 Release 0.2.2 includes the explicit coincidence timing/width names and retryable
 stop cleanup. The NATS publish cancellation boundary works on Python 3.8+; it
 does not rely on Python 3.11-only task cancellation counters.
+
+### Updating a running measurement
+
+`await measurement.reconfigure(parameters, schedule=None, execution_mode=None)`
+changes an active measurement through the same client handle. Omitted schedule
+and execution mode retain their values. Parameter dictionaries replace the old
+parameters; validate the complete new configuration before submitting it.
+
+The client validates the schema, schedule, and execution mode before touching
+acquisition. It then detaches this operation from the old specification, waits
+for confirmed cleanup, and starts its replacement. Other clients sharing the old
+specification keep running. Stop and reconfiguration are serialized; a Stop
+requested during cleanup prevents the replacement from starting. Failed cleanup
+keeps the old handle available for a Stop retry.
+
+This generic mechanism works with existing capability agents, without adding a
+special reconfiguration implementation to every capability. Acquisition may
+have a brief gap, and unfinished integrations/repetition groups are discarded.
+`measurement_reconfiguring`, `measurement_configuration_changed`, and
+`measurement_reconfigured` lifecycle events identify the transition. Each
+configuration has a monotonically increasing `configurationVersion`. Results
+continue through the original callback; internal interruptions do not finish the
+logical measurement. A replacement that cannot start reports failure and keeps
+its stop handle available.
