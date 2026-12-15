@@ -50,7 +50,7 @@ class CoincidenceTimingTests(unittest.TestCase):
         self.assertAlmostEqual(converted['sigma_guess_ns'], .6/FWHM_PER_SIGMA)
         self.assertNotIn('expected_peak_fwhm_ns',converted)
         self.assertEqual(normalize_coincidence_timing(converted),converted)
-        self.assertEqual(normalize_coincidence_timing({'expected_peak_fwhm_ns':1,'sigma_guess_ns':DEFAULT_SIGMA_GUESS_NS})['sigma_guess_ns'],DEFAULT_SIGMA_GUESS_NS)
+        self.assertEqual(normalize_coincidence_timing({'expected_peak_fwhm_ns':1,'sigma_guess_ns':1/FWHM_PER_SIGMA})['sigma_guess_ns'],1/FWHM_PER_SIGMA)
         with self.assertRaisesRegex(ValueError,'Conflicting sigma_guess_ns'):
             normalize_coincidence_timing({'expected_peak_fwhm_ns':1,'sigma_guess_ns':1})
 
@@ -64,3 +64,24 @@ class CoincidenceTimingTests(unittest.TestCase):
         for values in ({'initial_delay_ps':1,'peak0_ps':2}, {'sigma_guess_ns':.2,'p0_sigma_ns':.3}):
             with self.assertRaisesRegex(ValueError,'Conflicting'):
                 normalize_coincidence_timing(values)
+
+
+class V2RequestTests(unittest.TestCase):
+    def test_automatic_defaults_and_budget(self):
+        from measurement_plane.utils.coincidence_parameters import coincidence_request_parameters, coincidence_measurement_timeout_s
+        value=coincidence_request_parameters({'channels':[], 'integration_time_s':.1, 'repetitions':5})
+        self.assertEqual(value, {'channels':[], 'peak_mode':'automatic','sigma_guess_ns':1,'max_path_difference_km':100})
+        self.assertEqual(coincidence_measurement_timeout_s(value),1000)
+
+    def test_manual_follow_and_legacy_modes(self):
+        from measurement_plane.utils.coincidence_parameters import coincidence_request_parameters
+        for mode, follow in (('follow_peak',True),('fixed_peak',False),('manual',False)):
+            value=coincidence_request_parameters({'channels':[], 'peak_mode':mode, 'integration_time_s':.2,'repetitions':3})
+            self.assertEqual(value['peak_mode'],'manual')
+            self.assertEqual(value['follow_peak'],follow)
+            self.assertEqual(value['integration_time_s'],.2)
+            self.assertEqual(value['repetitions'],3)
+            self.assertEqual('max_path_difference_km' in value,follow)
+        for distance in (0, -1, True, float('nan')):
+            with self.assertRaises(ValueError):
+                coincidence_request_parameters({'channels':[], 'max_path_difference_km':distance})
