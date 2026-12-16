@@ -319,3 +319,11 @@ configuration has a monotonically increasing `configurationVersion`. Results
 continue through the original callback; internal interruptions do not finish the
 logical measurement. A replacement that cannot start reports failure and keeps
 its stop handle available.
+
+## Polarization projection parameters
+
+`measurement_plane.utils.polarization_parameters` defines shared `theta_deg` /
+`phase_deg` inputs for `cos(theta) H + exp(i phase) sin(theta) V`, with angles in
+degrees. Phase defaults to zero. OZ Optics labels use R = `(H - iV)/sqrt(2)`
+and L = `(H + iV)/sqrt(2)`. Helpers provide input validation, schema properties,
+named projections, and normalized Jones vectors. Hardware conversions stay in drivers.
